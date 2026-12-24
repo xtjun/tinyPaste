@@ -38,6 +38,17 @@ open -a /Applications/TinyPaste.app
 swift scripts/make-icon.swift
 ```
 
+## 签名与公证
+
+发布版本**未经过 Apple Developer ID 签名和 Apple 公证**，仅使用本地 ad-hoc 签名。
+
+从 GitHub Releases 下载后首次打开时，macOS Gatekeeper 可能提示“无法验证开发者”或阻止运行。可以通过以下方式打开：
+
+- 在访达中右键点击 `TinyPaste.app`，选择“打开”，再在弹窗中确认“打开”；
+- 或前往 `系统设置 → 隐私与安全性`，在安全提示中点击“仍要打开”。
+
+如果希望用户下载后无需额外确认即可直接打开，需要使用 Apple Developer ID 证书签名，并提交 Apple 公证（notarization）。从源码本地构建的版本不受此影响。
+
 ## 使用
 
 每次手动启动（访达、启动台、`open` 等）都会打开设置窗口；只有登录时启动会静默在后台运行。关闭设置窗口后 App 会继续驻留。
