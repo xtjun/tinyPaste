@@ -299,6 +299,23 @@ private final class Fixture {
         #expect(formatByteCount(13_107_200) == "12.5 MB")
         #expect(formatByteCount(209_715_200) == "200 MB")
     }
+
+    @Test func aspectFitThumbnailSize() throws {
+        let wide = try #require(aspectFitSize(pixelWidth: 1722, pixelHeight: 224, maxSide: 64))
+        #expect(abs(wide.width - 64) < 0.001)
+        #expect(abs(wide.height - 64 * 224.0 / 1722.0) < 0.001)
+
+        let tall = try #require(aspectFitSize(pixelWidth: 224, pixelHeight: 1722, maxSide: 64))
+        #expect(abs(tall.width - 64 * 224.0 / 1722.0) < 0.001)
+        #expect(abs(tall.height - 64) < 0.001)
+
+        let square = try #require(aspectFitSize(pixelWidth: 100, pixelHeight: 100, maxSide: 64))
+        #expect(square == CGSize(width: 64, height: 64))
+
+        #expect(aspectFitSize(pixelWidth: 0, pixelHeight: 100, maxSide: 64) == nil)
+        #expect(aspectFitSize(pixelWidth: 100, pixelHeight: 0, maxSide: 64) == nil)
+        #expect(aspectFitSize(pixelWidth: 100, pixelHeight: 100, maxSide: 0) == nil)
+    }
 }
 
 // MARK: - Launch origin

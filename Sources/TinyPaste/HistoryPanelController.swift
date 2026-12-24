@@ -54,7 +54,7 @@ private final class ImageHistoryCell: NSTableCellView {
     let titleField = NSTextField(labelWithString: "")
     private var thumbWidthConstraint: NSLayoutConstraint!
     private var thumbHeightConstraint: NSLayoutConstraint!
-    private var configuredSize: CGFloat = 0
+    private var configuredSize: NSSize = .zero
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -92,11 +92,12 @@ private final class ImageHistoryCell: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func setThumbnailSize(_ size: CGFloat) {
+    func setThumbnailSize(_ size: NSSize) {
         guard configuredSize != size else { return }
         configuredSize = size
-        thumbWidthConstraint.constant = size
-        thumbHeightConstraint.constant = size
+        thumbWidthConstraint.constant = size.width
+        thumbHeightConstraint.constant = size.height
+        thumbView.layer?.cornerRadius = min(5, size.height / 2)
     }
 }
 
@@ -133,6 +134,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
 
     private static let textRowHeight: CGFloat = 30
     private static let imageRowVerticalPadding: CGFloat = 12
+    private static let minImageRowHeight: CGFloat = 20
 
     private static let trashFilledImage: NSImage? = {
         let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -544,13 +546,26 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         CGFloat(settings.thumbnailSize)
     }
 
-    private var imageRowHeight: CGFloat {
-        thumbnailSide + Self.imageRowVerticalPadding
+    /// 图片按比例缩放到正方形边长内后的实际显示尺寸；不显示缩略图时保留原来的正方形。
+    private func thumbnailDisplaySize(for item: HistoryItem) -> NSSize {
+        let side = thumbnailSide
+        if settings.showThumbnails,
+           let image = item.image,
+           let fitted = aspectFitSize(pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight, maxSide: side) {
+            return fitted
+        }
+        return NSSize(width: side, height: side)
+    }
+
+    private func imageRowHeight(for item: HistoryItem) -> CGFloat {
+        let displayHeight = thumbnailDisplaySize(for: item).height
+        return max(Self.minImageRowHeight, displayHeight + Self.imageRowVerticalPadding)
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row >= 0, row < visibleItems.count else { return Self.textRowHeight }
-        return visibleItems[row].kind == .image ? imageRowHeight : Self.textRowHeight
+        let item = visibleItems[row]
+        return item.kind == .image ? imageRowHeight(for: item) : Self.textRowHeight
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -590,7 +605,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
 
     private func configureThumbnail(_ cell: ImageHistoryCell, item: HistoryItem) {
         let side = thumbnailSide
-        cell.setThumbnailSize(side)
+        cell.setThumbnailSize(thumbnailDisplaySize(for: item))
         guard settings.showThumbnails,
               let url = store.thumbURL(for: item),
               FileManager.default.fileExists(atPath: url.path) else {
