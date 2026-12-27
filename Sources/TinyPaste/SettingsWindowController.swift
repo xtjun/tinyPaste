@@ -41,6 +41,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         var thumbnailSize: Int
         var showThumbnails: Bool
         var showMenuBarIcon: Bool
+        var showTextPreview: Bool
+        var showImagePreview: Bool
+        var captureImages: Bool
+        var captureFiles: Bool
         var launchAtLogin: Bool
 
         init(settings: SettingsStore, launchAtLogin: Bool) {
@@ -52,6 +56,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             thumbnailSize = settings.thumbnailSize
             showThumbnails = settings.showThumbnails
             showMenuBarIcon = settings.showMenuBarIcon
+            showTextPreview = settings.showTextPreview
+            showImagePreview = settings.showImagePreview
+            captureImages = settings.captureImages
+            captureFiles = settings.captureFiles
             self.launchAtLogin = launchAtLogin
         }
 
@@ -64,6 +72,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             thumbnailSize: Int,
             showThumbnails: Bool,
             showMenuBarIcon: Bool,
+            showTextPreview: Bool,
+            showImagePreview: Bool,
+            captureImages: Bool,
+            captureFiles: Bool,
             launchAtLogin: Bool
         ) {
             self.historyCombo = historyCombo
@@ -74,6 +86,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             self.thumbnailSize = thumbnailSize
             self.showThumbnails = showThumbnails
             self.showMenuBarIcon = showMenuBarIcon
+            self.showTextPreview = showTextPreview
+            self.showImagePreview = showImagePreview
+            self.captureImages = captureImages
+            self.captureFiles = captureFiles
             self.launchAtLogin = launchAtLogin
         }
 
@@ -95,6 +111,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
                 thumbnailSize: thumbnailSize,
                 showThumbnails: showThumbnails,
                 showMenuBarIcon: showMenuBarIcon,
+                showTextPreview: showTextPreview,
+                showImagePreview: showImagePreview,
+                captureImages: captureImages,
+                captureFiles: captureFiles,
                 historyCombo: historyCombo
             )
         }
@@ -110,6 +130,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
     private let hotKeys: HotKeyCenter
 
     private var window: SettingsWindow?
+    private var contentStack: NSStackView?
     private var historyRecorder: ShortcutRecorderView!
     private var hotkeyMessageLabel: NSTextField!
     private var limitsMessageLabel: NSTextField!
@@ -120,6 +141,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
     private var budgetField: NSTextField!
     private var thumbnailSizeField: NSTextField!
     private var thumbnailsCheckbox: NSButton!
+    private var textPreviewCheckbox: NSButton!
+    private var imagePreviewCheckbox: NSButton!
+    private var captureImagesCheckbox: NSButton!
+    private var captureFilesCheckbox: NSButton!
     private var menuBarCheckbox: NSButton!
     private var clearButton: NSButton!
     private var pasteStatusLabel: NSTextField!
@@ -229,6 +254,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             defer: false
         )
         window.title = "TinyPaste 设置"
+        window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
@@ -273,16 +299,33 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         thumbnailSizeField = makeNumberField(tag: .thumbnailSize, label: "图片缩略图大小 pt")
 
         let limitsRows = verticalStack([
-            makeNumberRow(title: "最多保留", field: countField, unit: "条"),
-            makeNumberRow(title: "单条文本上限", field: textField, unit: "KB"),
-            makeNumberRow(title: "单张图片上限", field: imageField, unit: "MB"),
-            makeNumberRow(title: "图片总占用", field: budgetField, unit: "MB"),
-            makeNumberRow(title: "缩略图大小", field: thumbnailSizeField, unit: "pt")
+            makeNumberRow(title: "最多保留", field: countField, unit: "条", hint: "超出后自动删除最旧的记录"),
+            makeNumberRow(title: "单条文本上限", field: textField, unit: "KB", hint: "按 UTF-8 字节计，超出的文本不记录"),
+            makeNumberRow(title: "单张图片上限", field: imageField, unit: "MB", hint: "原始数据或转换后的 PNG 超过即忽略"),
+            makeNumberRow(title: "图片总占用", field: budgetField, unit: "MB", hint: "所有图片合计，超出后清理最旧的图片"),
+            makeNumberRow(title: "缩略图大小", field: thumbnailSizeField, unit: "pt", hint: "缩略图最大边长，宽图行高会自动变矮")
         ], spacing: 5)
         limitsMessageLabel = makeMessageLabel()
 
-        thumbnailsCheckbox = NSButton(checkboxWithTitle: "在历史列表中显示图片缩略图（关闭可进一步节省内存）", target: self, action: #selector(thumbnailsToggled(_:)))
+        thumbnailsCheckbox = NSButton(checkboxWithTitle: "在历史列表中显示图片缩略图", target: self, action: #selector(thumbnailsToggled(_:)))
         thumbnailsCheckbox.font = .systemFont(ofSize: 13)
+        let thumbnailsHint = makeNote("关闭后列表只显示图片占位图标，不解码图片，可进一步节省内存。")
+
+        textPreviewCheckbox = NSButton(checkboxWithTitle: "允许查看完整内容", target: self, action: #selector(textPreviewToggled(_:)))
+        textPreviewCheckbox.font = .systemFont(ofSize: 13)
+        let textPreviewHint = makeNote("开启后按 → 键或点击每行右侧的折叠箭头打开详情侧栏，↑/↓ 可切换条目；关闭后不创建详情侧栏，可进一步节省内存。")
+
+        imagePreviewCheckbox = NSButton(checkboxWithTitle: "在详情中显示图片预览", target: self, action: #selector(imagePreviewToggled(_:)))
+        imagePreviewCheckbox.font = .systemFont(ofSize: 13)
+        let imagePreviewHint = makeNote("开启后查看图片条目时，在详情侧栏显示按可用区域等比最大化的完整图片，收起或切换即释放；关闭后不加载原图，可进一步节省内存。")
+
+        captureImagesCheckbox = NSButton(checkboxWithTitle: "支持图片", target: self, action: #selector(captureImagesToggled(_:)))
+        captureImagesCheckbox.font = .systemFont(ofSize: 13)
+        let captureImagesHint = makeNote("关闭后复制的图片和截图不会写入历史（已有图片保留）；访达复制图片文件时若开启“支持文件”则改按文件路径记录。")
+
+        captureFilesCheckbox = NSButton(checkboxWithTitle: "支持文件", target: self, action: #selector(captureFilesToggled(_:)))
+        captureFilesCheckbox.font = .systemFont(ofSize: 13)
+        let captureFilesHint = makeNote("开启后复制文件只记录路径引用（单条最多 \(HistoryStore.maxFilesPerEntry) 个），粘贴时写回文件，不复制文件内容；原文件移动或删除后引用会失效。关闭后忽略文件复制（已有记录保留）。")
 
         clearButton = NSButton(title: "清除全部历史…", target: self, action: #selector(clearHistory(_:)))
         clearButton.bezelStyle = .rounded
@@ -293,16 +336,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             limitsRows,
             limitsMessageLabel,
             thumbnailsCheckbox,
+            thumbnailsHint,
+            textPreviewCheckbox,
+            textPreviewHint,
+            imagePreviewCheckbox,
+            imagePreviewHint,
+            captureImagesCheckbox,
+            captureImagesHint,
+            captureFilesCheckbox,
+            captureFilesHint,
             horizontalStack([clearButton])
         ], spacing: 6)
 
         // Menu bar
-        menuBarCheckbox = NSButton(checkboxWithTitle: "在菜单栏显示图标（点击直接打开历史列表）", target: self, action: #selector(menuBarIconToggled(_:)))
+        menuBarCheckbox = NSButton(checkboxWithTitle: "在菜单栏显示图标", target: self, action: #selector(menuBarIconToggled(_:)))
         menuBarCheckbox.font = .systemFont(ofSize: 13)
-        menuBarCheckbox.toolTip = "开启后菜单栏显示 TinyPaste 图标；点击图标打开/关闭当前历史列表。关闭可省去菜单栏常驻对象。"
+        let menuBarHint = makeNote("点击菜单栏图标直接打开或收起历史列表；关闭时不创建菜单栏常驻对象。")
         let menuBarSection = verticalStack([
             makeSectionTitle("菜单栏"),
-            menuBarCheckbox
+            menuBarCheckbox,
+            menuBarHint
         ], spacing: 6)
 
         // Direct paste / accessibility
@@ -336,9 +389,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         separator.translatesAutoresizingMaskIntoConstraints = false
         separator.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
-        let quitButton = NSButton(title: "退出 TinyPaste", target: self, action: #selector(quitClicked(_:)))
+        let quitButton = NSButton(title: "退出", target: self, action: #selector(quitClicked(_:)))
         quitButton.bezelStyle = .rounded
         quitButton.toolTip = "退出 TinyPaste（⌘Q）"
+
+        let resetButton = NSButton(title: "恢复默认值", target: self, action: #selector(resetDefaults(_:)))
+        resetButton.bezelStyle = .rounded
+        resetButton.toolTip = "将快捷键、历史限制、缩略图、完整内容详情、菜单栏图标和登录时启动恢复为默认值；点击“保存”后生效"
 
         closeButton = NSButton(title: "关闭", target: self, action: #selector(closeClicked(_:)))
         closeButton.bezelStyle = .rounded
@@ -366,7 +423,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 8).isActive = true
 
-        let footer = horizontalStack([quitButton, spacer, saveStatusLabel, closeButton, saveButton], spacing: 8)
+        let footer = horizontalStack([quitButton, resetButton, spacer, saveStatusLabel, closeButton, saveButton], spacing: 8)
         footer.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
         let rootStack = verticalStack([
@@ -381,6 +438,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         ], spacing: 12)
         rootStack.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
+        contentStack = rootStack
         root.addSubview(rootStack)
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
@@ -389,15 +447,30 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         ])
 
         root.layoutSubtreeIfNeeded()
-        let neededHeight = ceil(rootStack.fittingSize.height) + 36
-        if neededHeight > window.contentLayoutRect.height {
-            window.setContentSize(NSSize(width: contentWidth, height: neededHeight))
-        }
+        // 使用实际布局后的高度，避免多行说明文字的 fittingSize 估算偏大而在底部留下空白。
+        let neededHeight = ceil(rootStack.frame.height) + 36
+        window.setContentSize(NSSize(width: contentWidth, height: neededHeight))
+    }
+
+    /// 动态显示/隐藏说明文字后重新贴合内容高度，避免窗口底部出现大块空白。
+    private func fitWindowHeight() {
+        guard let window, let stack = contentStack else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        stack.layoutSubtreeIfNeeded()
+        let neededHeight = ceil(stack.frame.height) + 36
+        let currentHeight = window.contentView?.bounds.height ?? window.contentLayoutRect.height
+        guard abs(neededHeight - currentHeight) > 0.5 else { return }
+        let width = window.contentView?.bounds.width ?? 520
+        window.setContentSize(NSSize(width: width, height: neededHeight))
     }
 
     private func refreshInitialUI() {
         historyRecorder.combo = draft.historyCombo
         thumbnailsCheckbox.state = draft.showThumbnails ? .on : .off
+        textPreviewCheckbox.state = draft.showTextPreview ? .on : .off
+        imagePreviewCheckbox.state = draft.showImagePreview ? .on : .off
+        captureImagesCheckbox.state = draft.captureImages ? .on : .off
+        captureFilesCheckbox.state = draft.captureFiles ? .on : .off
         menuBarCheckbox.state = draft.showMenuBarIcon ? .on : .off
         syncNumberFields()
         refreshUsage()
@@ -462,7 +535,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         return horizontalStack([label, control], spacing: 8)
     }
 
-    private func makeNumberRow(title: String, field: NSTextField, unit: String) -> NSStackView {
+    private func makeNumberRow(title: String, field: NSTextField, unit: String, hint: String) -> NSStackView {
         let label = NSTextField(labelWithString: title)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = .systemFont(ofSize: 13)
@@ -473,7 +546,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         unitLabel.font = .systemFont(ofSize: 12)
         unitLabel.textColor = .secondaryLabelColor
         unitLabel.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        return horizontalStack([label, field, unitLabel], spacing: 6)
+
+        let hintLabel = NSTextField(labelWithString: hint)
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        hintLabel.font = .systemFont(ofSize: 11)
+        hintLabel.textColor = .secondaryLabelColor
+        hintLabel.lineBreakMode = .byTruncatingTail
+        hintLabel.maximumNumberOfLines = 1
+        hintLabel.cell?.truncatesLastVisibleLine = true
+        hintLabel.toolTip = hint
+        hintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        hintLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let row = horizontalStack([label, field, unitLabel, hintLabel], spacing: 6)
+        row.setCustomSpacing(14, after: unitLabel)
+        row.widthAnchor.constraint(equalToConstant: 480).isActive = true
+        return row
     }
 
     private func makeNumberField(tag: FieldTag, label: String) -> NSTextField {
@@ -512,6 +600,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         draft.thumbnailSize != baseline.thumbnailSize ||
         draft.showThumbnails != baseline.showThumbnails ||
         draft.showMenuBarIcon != baseline.showMenuBarIcon ||
+        draft.showTextPreview != baseline.showTextPreview ||
+        draft.showImagePreview != baseline.showImagePreview ||
+        draft.captureImages != baseline.captureImages ||
+        draft.captureFiles != baseline.captureFiles ||
         draft.launchAtLogin != baseline.launchAtLogin ||
         numberFieldText(countField) != String(baseline.maxItems) ||
         numberFieldText(textField) != String(baseline.maxTextKB) ||
@@ -664,6 +756,59 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
         updateDirtyState(showSaved: false)
     }
 
+    @objc private func textPreviewToggled(_ sender: NSButton) {
+        draft.showTextPreview = sender.state == .on
+        updateDirtyState(showSaved: false)
+    }
+
+    @objc private func imagePreviewToggled(_ sender: NSButton) {
+        draft.showImagePreview = sender.state == .on
+        updateDirtyState(showSaved: false)
+    }
+
+    @objc private func captureImagesToggled(_ sender: NSButton) {
+        draft.captureImages = sender.state == .on
+        updateDirtyState(showSaved: false)
+    }
+
+    @objc private func captureFilesToggled(_ sender: NSButton) {
+        draft.captureFiles = sender.state == .on
+        updateDirtyState(showSaved: false)
+    }
+
+    @objc private func resetDefaults(_ sender: Any?) {
+        guard !isClosing else { return }
+        historyRecorder.cancelRecording()
+        window?.makeFirstResponder(nil)
+        draft = SettingsDraft(
+            historyCombo: KeyCombo.defaultHistory,
+            maxItems: SettingsStore.defaultMaxItems,
+            maxTextKB: SettingsStore.defaultMaxTextKB,
+            maxImageMB: SettingsStore.defaultMaxImageMB,
+            imageBudgetMB: SettingsStore.defaultImageBudgetMB,
+            thumbnailSize: SettingsStore.defaultThumbnailSize,
+            showThumbnails: SettingsStore.defaultShowThumbnails,
+            showMenuBarIcon: SettingsStore.defaultShowMenuBarIcon,
+            showTextPreview: SettingsStore.defaultShowTextPreview,
+            showImagePreview: SettingsStore.defaultShowImagePreview,
+            captureImages: SettingsStore.defaultCaptureImages,
+            captureFiles: SettingsStore.defaultCaptureFiles,
+            launchAtLogin: false
+        )
+        historyRecorder.combo = draft.historyCombo
+        thumbnailsCheckbox.state = draft.showThumbnails ? .on : .off
+        textPreviewCheckbox.state = draft.showTextPreview ? .on : .off
+        imagePreviewCheckbox.state = draft.showImagePreview ? .on : .off
+        captureImagesCheckbox.state = draft.captureImages ? .on : .off
+        captureFilesCheckbox.state = draft.captureFiles ? .on : .off
+        menuBarCheckbox.state = draft.showMenuBarIcon ? .on : .off
+        launchCheckbox.state = draft.launchAtLogin ? .on : .off
+        syncNumberFields()
+        showHotkeyMessage("", isError: false)
+        showLimitsMessage("", isError: false)
+        updateDirtyState(showSaved: false)
+    }
+
     @objc private func menuBarIconToggled(_ sender: NSButton) {
         draft.showMenuBarIcon = sender.state == .on
         updateDirtyState(showSaved: false)
@@ -744,6 +889,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             thumbnailSize: parsedThumbnailSize,
             showThumbnails: draft.showThumbnails,
             showMenuBarIcon: draft.showMenuBarIcon,
+            showTextPreview: draft.showTextPreview,
+            showImagePreview: draft.showImagePreview,
+            captureImages: draft.captureImages,
+            captureFiles: draft.captureFiles,
             launchAtLogin: draft.launchAtLogin
         )
         draft = candidate
@@ -862,6 +1011,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTextFieldDel
             pasteAuthButton.isHidden = false
             pasteHintLabel.isHidden = false
         }
+        fitWindowHeight()
     }
 
     @objc private func requestAccessibility(_ sender: Any?) {

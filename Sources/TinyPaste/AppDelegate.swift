@@ -47,6 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.onImage = { [weak self] data, format, timestamp in
             self?.history.addImage(data, format: format, timestamp: timestamp)
         }
+        monitor.onFiles = { [weak self] paths in
+            self?.history.addFile(paths: paths)
+        }
         monitor.start()
 
         hotKeys.onHistory = { [weak self] in
@@ -238,6 +241,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSSound.beep()
                 return
             }
+        case .file:
+            let paths = current.file?.paths ?? []
+            guard PasteController.inaccessibleFilePaths(paths).isEmpty else {
+                dismissPanel(restoreFocus: false)
+                explainFileAccessDenied()
+                return
+            }
+            guard PasteController.writeFiles(paths: paths) else {
+                NSSound.beep()
+                return
+            }
         }
         monitor.markCurrent()
         dismissPanel(restoreFocus: false)
@@ -255,6 +269,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             PasteController.activate(target)
             explainAccessibilityIfNeeded()
+        }
+    }
+
+    private func explainFileAccessDenied() {
+        let alert = NSAlert()
+        alert.messageText = "无法访问文件"
+        alert.informativeText = "TinyPaste 需要获得文件所在文件夹的访问权限，才能把文件引用写回剪贴板。请在“系统设置 → 隐私与安全性 → 文件与文件夹”中允许 TinyPaste 访问对应文件夹，然后重试。"
+        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: "打开设置…")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+            NSWorkspace.shared.open(url)
+        } else {
+            restoreFocusIfNeeded()
         }
     }
 

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 import Carbon
 import CoreGraphics
 import ImageIO
@@ -53,6 +54,30 @@ private func makeTIFF(width: Int, height: Int) -> Data {
     }
     CGImageDestinationAddImage(destination, image, nil)
     guard CGImageDestinationFinalize(destination) else { fatalError("无法编码 TIFF") }
+    return output as Data
+}
+
+private func makeJPEG(width: Int, height: Int) -> Data {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard let context = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { fatalError("无法创建位图上下文") }
+    context.setFillColor(CGColor(red: 0.2, green: 0.7, blue: 0.4, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    guard let image = context.makeImage() else { fatalError("无法创建测试图片") }
+
+    let output = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else {
+        fatalError("无法创建 JPEG 输出")
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { fatalError("无法编码 JPEG") }
     return output as Data
 }
 
@@ -128,6 +153,10 @@ private final class Fixture {
         #expect(store.thumbnailSize == 64)
         #expect(store.showThumbnails)
         #expect(!store.showMenuBarIcon)
+        #expect(store.showTextPreview)
+        #expect(store.showImagePreview)
+        #expect(store.captureImages)
+        #expect(store.captureFiles)
         #expect(store.historyCombo == KeyCombo(keyCode: 9, modifiers: [.option]))
         #expect(KeyCombo.defaultHistory.displayString == "⌥V")
         #expect(store.worstCaseTextBytes == 200 * 64 * 1024)
@@ -165,6 +194,10 @@ private final class Fixture {
         #expect(store.thumbnailSize == 160)
         store.showThumbnails = false
         store.showMenuBarIcon = true
+        store.showTextPreview = false
+        store.showImagePreview = false
+        store.captureImages = false
+        store.captureFiles = false
 
         let reloaded = SettingsStore(defaults: defaults)
         #expect(reloaded.maxItems == 2000)
@@ -174,6 +207,10 @@ private final class Fixture {
         #expect(reloaded.thumbnailSize == 160)
         #expect(!reloaded.showThumbnails)
         #expect(reloaded.showMenuBarIcon)
+        #expect(!reloaded.showTextPreview)
+        #expect(!reloaded.showImagePreview)
+        #expect(!reloaded.captureImages)
+        #expect(!reloaded.captureFiles)
     }
 
     @Test func hotkeyPersistence() {
@@ -231,6 +268,10 @@ private final class Fixture {
             thumbnailSize: 80,
             showThumbnails: false,
             showMenuBarIcon: true,
+            showTextPreview: false,
+            showImagePreview: false,
+            captureImages: false,
+            captureFiles: false,
             historyCombo: customHistory
         )
         store.apply(snapshot)
@@ -239,6 +280,10 @@ private final class Fixture {
         #expect(store.maxTextBytes == 12 * 1024)
         #expect(store.imageBudgetBytes == 120 * 1024 * 1024)
         #expect(store.showMenuBarIcon)
+        #expect(!store.showTextPreview)
+        #expect(!store.showImagePreview)
+        #expect(!store.captureImages)
+        #expect(!store.captureFiles)
 
         // 相同值不发送通知。
         store.apply(snapshot)
@@ -255,6 +300,10 @@ private final class Fixture {
             thumbnailSize: 9999,
             showThumbnails: true,
             showMenuBarIcon: false,
+            showTextPreview: true,
+            showImagePreview: true,
+            captureImages: true,
+            captureFiles: true,
             historyCombo: nil
         ))
         #expect(counter.value == 2)
@@ -265,6 +314,10 @@ private final class Fixture {
         #expect(store.thumbnailSize == 160)
         #expect(store.showThumbnails)
         #expect(!store.showMenuBarIcon)
+        #expect(store.showTextPreview)
+        #expect(store.showImagePreview)
+        #expect(store.captureImages)
+        #expect(store.captureFiles)
         #expect(store.historyCombo == nil)
     }
 
@@ -375,6 +428,33 @@ private final class Fixture {
     @Test func normalizeRejectsGarbage() {
         #expect(ImageStore.normalize(data: Data("not an image".utf8), format: .png) == nil)
     }
+
+    @Test func finderCopiedImageFileReadsActualImage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let textURL = dir.appendingPathComponent("name.txt")
+        try Data("PixPin_2026.png".utf8).write(to: textURL)
+        let png = makePNG(width: 9, height: 7)
+        let pngURL = dir.appendingPathComponent("PixPin_2026.png")
+        try png.write(to: pngURL)
+        let jpg = dir.appendingPathComponent("photo.jpg")
+        try makeJPEG(width: 8, height: 6).write(to: jpg)
+
+        let payload = try #require(ClipboardMonitor.imageFilePayload(in: [textURL, pngURL, jpg], maxBytes: 1_000_000))
+        #expect(payload.format == .png)
+        #expect(payload.data == png)
+        let other = try #require(ClipboardMonitor.imageFilePayload(in: [jpg], maxBytes: 1_000_000))
+        #expect(other.format == .other)
+        let normalized = try #require(ImageStore.normalize(data: other.data, format: other.format))
+        #expect(normalized.width == 8 && normalized.height == 6)
+        #expect(ClipboardMonitor.imageFilePayload(in: [textURL], maxBytes: 1_000_000) == nil)
+        #expect(ClipboardMonitor.imageFilePayload(in: [pngURL], maxBytes: png.count - 1) == nil)
+        #expect(ClipboardMonitor.isImageFile(pngURL))
+        #expect(ClipboardMonitor.isImageFile(jpg))
+        #expect(!ClipboardMonitor.isImageFile(textURL))
+        #expect(!ClipboardMonitor.isImageFile(dir))
+    }
 }
 
 // MARK: - History store
@@ -425,6 +505,96 @@ struct HistoryStoreTests {
         let settings = fixture.makeSettings { $0.maxItems = 10 }
         let reloaded = HistoryStore(settings: settings, directory: directory)
         #expect(reloaded.items.map { $0.text } == store.items.map { $0.text })
+    }
+
+    @Test func fileCaptureDedupePersistenceAndCap() throws {
+        let fixture = Fixture()
+        let (store, settings, directory) = fixture.makeStore { $0.maxItems = 10 }
+        #expect(!store.addFile(paths: []))
+        #expect(!store.addFile(paths: ["", "   "]))
+        #expect(store.addFile(paths: ["/tmp/a.txt", "/tmp/b.pdf", "/tmp/a.txt"]))
+        #expect(store.items.count == 1)
+        #expect(store.items[0].kind == .file)
+        #expect(store.items[0].text == nil && store.items[0].image == nil)
+        #expect(store.items[0].file?.paths == ["/tmp/a.txt", "/tmp/b.pdf"])
+
+        #expect(store.addText("note"))
+        #expect(store.addFile(paths: ["/tmp/a.txt", "/tmp/b.pdf"]))
+        #expect(store.items.count == 2)
+        #expect(store.items[0].kind == .file)
+        #expect(store.items[1].kind == .text)
+        store.flush()
+
+        let reloaded = HistoryStore(settings: settings, directory: directory)
+        #expect(reloaded.items.count == 2)
+        #expect(reloaded.items[0].kind == .file)
+        #expect(reloaded.items[0].file?.paths == ["/tmp/a.txt", "/tmp/b.pdf"])
+
+        let many = (0..<(HistoryStore.maxFilesPerEntry + 20)).map { "/tmp/file-\($0).txt" }
+        #expect(reloaded.addFile(paths: many))
+        #expect(reloaded.items.first?.file?.paths.count == HistoryStore.maxFilesPerEntry)
+    }
+
+    @Test func filePasteUsesFinderStyleFormat() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tinypaste-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileName = "财务自由指南.xlsx"
+        let fileURL = directory.appendingPathComponent(fileName)
+        try Data("x".utf8).write(to: fileURL)
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("TinyPasteTestPaste-\(UUID().uuidString)"))
+        #expect(PasteController.writeFiles(paths: [fileURL.path], to: pasteboard))
+        let items = try #require(pasteboard.pasteboardItems)
+        // 第一个条目承载文件名与图标，后面的条目承载文件 URL。
+        #expect(items.count == 2)
+        let textItem = items[0]
+        #expect(textItem.types.contains(.string))
+        #expect(textItem.types.contains(NSPasteboard.PasteboardType("public.utf16-external-plain-text")))
+        let iconType = NSPasteboard.PasteboardType("com.apple.icns")
+        #expect(textItem.types.contains(iconType))
+        let icon = try #require(textItem.data(forType: iconType))
+        #expect(icon.prefix(4) == Data("icns".utf8))
+        #expect(textItem.string(forType: .string) == fileName)
+        #expect(pasteboard.string(forType: .string) == fileName)
+        let utf16 = try #require(textItem.data(forType: NSPasteboard.PasteboardType("public.utf16-external-plain-text")))
+        #expect(utf16 == Data([0xFF, 0xFE]) + fileName.data(using: .utf16LittleEndian)!)
+        #expect(items[1].types == [.fileURL])
+
+        let urls = try #require(pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])
+        #expect(urls.map(\.standardizedFileURL.path) == [fileURL.standardizedFileURL.path])
+        let filenames = pasteboard.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String]
+        #expect(filenames?.map { URL(fileURLWithPath: $0).standardizedFileURL.path } == [fileURL.standardizedFileURL.path])
+    }
+
+    @Test func fileAccessCheckIgnoresMissingAndAcceptsReadableFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tinypaste-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("a.txt")
+        try Data("a".utf8).write(to: file)
+        let missing = directory.appendingPathComponent("missing.txt")
+        #expect(PasteController.inaccessibleFilePaths([file.path, directory.path, missing.path]).isEmpty)
+    }
+
+    @Test func filePasteMultipleSkipsMissingAndRejectsEmpty() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tinypaste-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = directory.appendingPathComponent("a.txt")
+        let second = directory.appendingPathComponent("b.pdf")
+        let missing = directory.appendingPathComponent("missing.txt")
+        try Data("a".utf8).write(to: first)
+        try Data("b".utf8).write(to: second)
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("TinyPasteTestMulti-\(UUID().uuidString)"))
+        #expect(PasteController.writeFiles(paths: [first.path, missing.path, second.path], to: pasteboard))
+        let items = try #require(pasteboard.pasteboardItems)
+        #expect(items.count == 3)
+        #expect(items.first?.string(forType: .string) == "b.pdf")
+        let urls = try #require(pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])
+        #expect(Set(urls.map(\.standardizedFileURL.path)) == Set([first.standardizedFileURL.path, second.standardizedFileURL.path]))
+        #expect(!PasteController.writeFiles(paths: [missing.path], to: pasteboard))
     }
 
     @Test func corruptHistoryIsBackedUp() {

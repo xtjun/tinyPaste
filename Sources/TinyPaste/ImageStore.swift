@@ -3,9 +3,11 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-enum ClipboardImageFormat {
+enum ClipboardImageFormat: Equatable {
     case png
     case tiff
+    /// 其他图片格式（来自访达复制的 jpg/heic 等文件），统一解码后转 PNG。
+    case other
 }
 
 struct ProcessedImage {

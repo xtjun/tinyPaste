@@ -4,6 +4,7 @@ import CryptoKit
 enum HistoryItemKind: String, Codable {
     case text
     case image
+    case file
 }
 
 struct ImageMeta: Codable, Equatable {
@@ -15,11 +16,16 @@ struct ImageMeta: Codable, Equatable {
     var sha256: String
 }
 
+struct FileMeta: Codable, Equatable {
+    var paths: [String]
+}
+
 struct HistoryItem: Codable, Equatable, Identifiable {
     var id: UUID
     var kind: HistoryItemKind
     var text: String?
     var image: ImageMeta?
+    var file: FileMeta? = nil
     var timestamp: Date
 }
 
@@ -32,6 +38,8 @@ final class HistoryStore {
     private let fileManager = FileManager.default
     private let imageQueue = DispatchQueue(label: "TinyPaste.image", qos: .utility)
     private let persistQueue = DispatchQueue(label: "TinyPaste.persist", qos: .utility)
+    /// 单条文件记录最多保存的路径数量，避免一次复制海量文件撑大内存和 history.json。
+    static let maxFilesPerEntry = 200
     private var saveWorkItem: DispatchWorkItem?
     private var generation = 0
 
@@ -105,6 +113,34 @@ final class HistoryStore {
             insertNewest(item)
         } else {
             let item = HistoryItem(id: UUID(), kind: .text, text: text, image: nil, timestamp: Date())
+            insertNewest(item)
+        }
+        finishMutation()
+        return true
+    }
+
+    /// 记录文件引用：只保存标准化后的绝对路径，不复制文件内容；同一路径列表去重并移到最前。
+    @discardableResult
+    func addFile(paths: [String]) -> Bool {
+        var seen = Set<String>()
+        var cleaned: [String] = []
+        for raw in paths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let normalized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+            guard seen.insert(normalized).inserted else { continue }
+            cleaned.append(normalized)
+            if cleaned.count >= Self.maxFilesPerEntry { break }
+        }
+        guard !cleaned.isEmpty else { return false }
+
+        if let index = items.firstIndex(where: { $0.kind == .file && $0.file?.paths == cleaned }) {
+            var item = items.remove(at: index)
+            item.timestamp = Date()
+            insertNewest(item)
+        } else {
+            let item = HistoryItem(id: UUID(), kind: .file, text: nil, image: nil,
+                                   file: FileMeta(paths: cleaned), timestamp: Date())
             insertNewest(item)
         }
         finishMutation()
@@ -211,6 +247,8 @@ final class HistoryStore {
                 keep = (item.text?.utf8.count ?? 0) <= limits.maxTextBytes
             case .image:
                 keep = (item.image?.byteSize ?? 0) <= limits.maxImageBytes
+            case .file:
+                keep = !(item.file?.paths.isEmpty ?? true)
             }
             if !keep { removed.append(item) }
             return keep
@@ -270,6 +308,12 @@ final class HistoryStore {
                     let url = imagesDirectory.appendingPathComponent(image.fileName)
                     guard fileManager.fileExists(atPath: url.path) else { continue }
                     item.text = nil
+                    item.file = nil
+                    loaded.append(item)
+                case .file:
+                    guard let paths = item.file?.paths, !paths.isEmpty else { continue }
+                    item.text = nil
+                    item.image = nil
                     loaded.append(item)
                 }
             }

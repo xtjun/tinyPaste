@@ -1,4 +1,21 @@
 import AppKit
+import UniformTypeIdentifiers
+
+private func makeDetailDisclosureButton() -> NSButton {
+    let button = NSButton(frame: .zero)
+    let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+    let image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "查看详情")?
+        .withSymbolConfiguration(configuration)
+    image?.isTemplate = true
+    button.image = image
+    button.imagePosition = .imageOnly
+    button.imageScaling = .scaleProportionallyDown
+    button.isBordered = false
+    button.contentTintColor = .tertiaryLabelColor
+    button.toolTip = "查看详情（→）"
+    button.setAccessibilityLabel("查看详情")
+    return button
+}
 
 final class HistoryPanel: NSPanel {
     var onCommandComma: (() -> Void)?
@@ -21,12 +38,84 @@ final class HistoryPanel: NSPanel {
 
 final class HistoryTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
+
+    /// 没有行或点在行外空白处时，按住拖动历史面板；点在行上仍保留单击粘贴。
+    override var mouseDownCanMoveWindow: Bool {
+        guard numberOfRows > 0 else { return true }
+        guard let event = NSApp.currentEvent else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        return row(at: point) < 0
+    }
+}
+
+/// 非交互背景区域允许拖动整个历史面板。
+private final class DraggableBackgroundView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
+/// 列表行内的标签/单元格/行视图不参与背景拖动，避免单击粘贴被当成拖动窗口。
+private final class HistoryRowLabel: NSTextField {
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+private final class HistoryRowView: NSTableRowView {
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+/// 详情侧栏的图片视图：尺寸完全由 Auto Layout 的可用区域约束决定，不随图片像素尺寸撑大窗口。
+private final class DetailImageView: NSImageView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+}
+
+private final class DetailTextView: NSTextView {
+    var onMoveSelection: ((Int) -> Void)?
+    var onCloseRequest: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 126: // ↑
+            onMoveSelection?(-1)
+            return
+        case 125: // ↓
+            onMoveSelection?(1)
+            return
+        case 123, 53: // ← / Esc
+            onCloseRequest?()
+            return
+        default:
+            break
+        }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers == .command, let characters = event.charactersIgnoringModifiers?.lowercased() {
+            if characters == "c" {
+                if selectedRange().length > 0 { copy(nil) }
+                return
+            }
+            if characters == "a" {
+                selectAll(nil)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCloseRequest?()
+    }
 }
 
 private final class TextHistoryCell: NSTableCellView {
+    override var mouseDownCanMoveWindow: Bool { false }
+    private let detailButton = makeDetailDisclosureButton()
+    private var detailWidthConstraint: NSLayoutConstraint!
+    private var detailLabelTrailingConstraint: NSLayoutConstraint!
+    var onDetail: (() -> Void)?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        let label = NSTextField(labelWithString: "")
+        let label = HistoryRowLabel(labelWithString: "")
         label.translatesAutoresizingMaskIntoConstraints = false
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
@@ -35,26 +124,120 @@ private final class TextHistoryCell: NSTableCellView {
         label.textColor = .labelColor
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        configureDetailButton()
         addSubview(label)
+        addSubview(detailButton)
         textField = label
+        detailWidthConstraint = detailButton.widthAnchor.constraint(equalToConstant: 0)
+        detailLabelTrailingConstraint = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+            detailLabelTrailingConstraint,
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            detailButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailButton.heightAnchor.constraint(equalToConstant: 26),
+            detailWidthConstraint
         ])
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    private func configureDetailButton() {
+        detailButton.translatesAutoresizingMaskIntoConstraints = false
+        detailButton.target = self
+        detailButton.action = #selector(detailClicked(_:))
+        detailButton.isHidden = true
+    }
+
+    @objc private func detailClicked(_ sender: Any?) {
+        onDetail?()
+    }
+
+    func setShowsDetail(_ show: Bool) {
+        detailButton.isHidden = !show
+        detailWidthConstraint.constant = show ? 40 : 0
+        detailLabelTrailingConstraint.constant = show ? -32 : -12
+    }
+}
+
+private final class FileHistoryCell: NSTableCellView {
+    override var mouseDownCanMoveWindow: Bool { false }
+    let iconView = NSImageView()
+    let titleField = HistoryRowLabel(labelWithString: "")
+    private let detailButton = makeDetailDisclosureButton()
+    private var detailWidthConstraint: NSLayoutConstraint!
+    private var detailLabelTrailingConstraint: NSLayoutConstraint!
+    var onDetail: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.imageAlignment = .alignCenter
+
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.maximumNumberOfLines = 1
+        titleField.font = .systemFont(ofSize: 12)
+        titleField.textColor = .labelColor
+        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        detailButton.translatesAutoresizingMaskIntoConstraints = false
+        detailButton.target = self
+        detailButton.action = #selector(detailClicked(_:))
+        detailButton.isHidden = true
+
+        addSubview(iconView)
+        addSubview(titleField)
+        addSubview(detailButton)
+        detailWidthConstraint = detailButton.widthAnchor.constraint(equalToConstant: 0)
+        detailLabelTrailingConstraint = titleField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 22),
+            iconView.heightAnchor.constraint(equalToConstant: 22),
+            titleField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
+            detailLabelTrailingConstraint,
+            titleField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            detailButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailButton.heightAnchor.constraint(equalToConstant: 26),
+            detailWidthConstraint
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func detailClicked(_ sender: Any?) {
+        onDetail?()
+    }
+
+    func setShowsDetail(_ show: Bool) {
+        detailButton.isHidden = !show
+        detailWidthConstraint.constant = show ? 40 : 0
+        detailLabelTrailingConstraint.constant = show ? -32 : -12
+    }
 }
 
 private final class ImageHistoryCell: NSTableCellView {
+    override var mouseDownCanMoveWindow: Bool { false }
     let thumbView = NSImageView()
-    let titleField = NSTextField(labelWithString: "")
+    let titleField = HistoryRowLabel(labelWithString: "")
+    private let detailButton = makeDetailDisclosureButton()
+    private var detailWidthConstraint: NSLayoutConstraint!
+    private var detailLabelTrailingConstraint: NSLayoutConstraint!
     private var thumbWidthConstraint: NSLayoutConstraint!
     private var thumbHeightConstraint: NSLayoutConstraint!
     private var configuredSize: NSSize = .zero
+    var onDetail: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -73,23 +256,45 @@ private final class ImageHistoryCell: NSTableCellView {
         titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        detailButton.translatesAutoresizingMaskIntoConstraints = false
+        detailButton.target = self
+        detailButton.action = #selector(detailClicked(_:))
+        detailButton.isHidden = true
+
         addSubview(thumbView)
         addSubview(titleField)
+        addSubview(detailButton)
         thumbWidthConstraint = thumbView.widthAnchor.constraint(equalToConstant: CGFloat(SettingsStore.defaultThumbnailSize))
         thumbHeightConstraint = thumbView.heightAnchor.constraint(equalToConstant: CGFloat(SettingsStore.defaultThumbnailSize))
+        detailWidthConstraint = detailButton.widthAnchor.constraint(equalToConstant: 0)
+        detailLabelTrailingConstraint = titleField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
         NSLayoutConstraint.activate([
             thumbView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             thumbView.centerYAnchor.constraint(equalTo: centerYAnchor),
             thumbWidthConstraint,
             thumbHeightConstraint,
             titleField.leadingAnchor.constraint(equalTo: thumbView.trailingAnchor, constant: 10),
-            titleField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            titleField.centerYAnchor.constraint(equalTo: centerYAnchor)
+            detailLabelTrailingConstraint,
+            titleField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            detailButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailButton.heightAnchor.constraint(equalToConstant: 26),
+            detailWidthConstraint
         ])
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func detailClicked(_ sender: Any?) {
+        onDetail?()
+    }
+
+    func setShowsDetail(_ show: Bool) {
+        detailButton.isHidden = !show
+        detailWidthConstraint.constant = show ? 40 : 0
+        detailLabelTrailingConstraint.constant = show ? -32 : -12
     }
 
     func setThumbnailSize(_ size: NSSize) {
@@ -104,12 +309,22 @@ private final class ImageHistoryCell: NSTableCellView {
 final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private static let textCellID = NSUserInterfaceItemIdentifier("TextHistoryCell")
     private static let imageCellID = NSUserInterfaceItemIdentifier("ImageHistoryCell")
+    private static let fileCellID = NSUserInterfaceItemIdentifier("FileHistoryCell")
 
     private let store: HistoryStore
     private let settings: SettingsStore
-    private let panelSize = NSSize(width: 460, height: 380)
+    private let listWidth: CGFloat = 460
+    private let sidebarWidth: CGFloat = 360
+    private let listSize = NSSize(width: 460, height: 480)
 
     private var panel: HistoryPanel?
+    private var listPane: NSView!
+    private var sidebarPane: NSView!
+    private var sidebarWidthConstraint: NSLayoutConstraint!
+    private var detailScrollView: NSScrollView?
+    private var detailTextView: DetailTextView?
+    private var detailImageView: NSImageView?
+    private var imagePreviewToken = 0
     private var searchField: NSSearchField!
     private var clearButton: NSButton!
     private var clearArmTimer: Timer?
@@ -121,6 +336,8 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
     private let thumbnailCache = NSCache<NSString, NSImage>()
     private var historyObserver: NSObjectProtocol?
     private var isClosing = false
+    private var isDetailOpen = false
+    private var detailShiftedLeft = false
 
     private static let trashImage: NSImage? = {
         let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -132,9 +349,17 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         return NSImage(systemSymbolName: "gearshape", accessibilityDescription: "打开设置")?.withSymbolConfiguration(configuration)
     }()
 
+    private static let closeImage: NSImage? = {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        return NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭详情")?.withSymbolConfiguration(configuration)
+    }()
+
     private static let textRowHeight: CGFloat = 30
+    private static let fileRowHeight: CGFloat = 36
     private static let imageRowVerticalPadding: CGFloat = 12
     private static let minImageRowHeight: CGFloat = 20
+    private static let detailHorizontalInset: CGFloat = 12
+    private static let detailImageMaxPreviewPixel = 2048
 
     private static let trashFilledImage: NSImage? = {
         let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -193,6 +418,8 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
         thumbnailCache.removeAllObjects()
         disarmClear()
+        isDetailOpen = false
+        releaseSidebarContent()
         searchField?.delegate = nil
         tableView?.dataSource = nil
         tableView?.delegate = nil
@@ -216,12 +443,15 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
             y = mouse.y + 16
         }
         x = min(max(x, visibleFrame.minX + 8), visibleFrame.maxX - size.width - 8)
-        y = min(max(y, visibleFrame.minY + 8), visibleFrame.maxY - size.height - 8)
+        let maxY = visibleFrame.maxY - size.height - 8
+        y = maxY >= visibleFrame.minY + 8
+            ? min(max(y, visibleFrame.minY + 8), maxY)
+            : visibleFrame.minY + 8
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 
     private func buildWindow() {
-        let panel = HistoryPanel(contentRect: NSRect(origin: .zero, size: panelSize), styleMask: [.borderless], backing: .buffered, defer: false)
+        let panel = HistoryPanel(contentRect: NSRect(origin: .zero, size: listSize), styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
@@ -229,13 +459,13 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.isMovable = false
+        panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.animationBehavior = .utilityWindow
         panel.delegate = self
         panel.onCommandComma = { [weak self] in self?.onOpenSettings?() }
 
-        let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: panelSize))
+        let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: listSize))
         effectView.material = .popover
         effectView.blendingMode = .behindWindow
         effectView.state = .active
@@ -243,6 +473,18 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         effectView.layer?.cornerRadius = 12
         effectView.layer?.masksToBounds = true
         panel.contentView = effectView
+
+        let list = DraggableBackgroundView(frame: NSRect(origin: .zero, size: listSize))
+        list.translatesAutoresizingMaskIntoConstraints = false
+        effectView.addSubview(list)
+        listPane = list
+
+        let sidebar = DraggableBackgroundView(frame: .zero)
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.isHidden = true
+        effectView.addSubview(sidebar)
+        sidebarPane = sidebar
+        sidebarWidthConstraint = sidebar.widthAnchor.constraint(equalToConstant: 0)
 
         let search = NSSearchField(frame: .zero)
         search.translatesAutoresizingMaskIntoConstraints = false
@@ -281,7 +523,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         settingsButton.toolTip = "设置（⌘,）"
         settingsButton.setAccessibilityLabel("打开设置")
 
-        let table = HistoryTableView(frame: NSRect(x: 0, y: 0, width: panelSize.width, height: 100))
+        let table = HistoryTableView(frame: NSRect(x: 0, y: 0, width: listSize.width, height: 100))
         table.headerView = nil
         table.rowHeight = Self.textRowHeight
         table.intercellSpacing = NSSize(width: 0, height: 0)
@@ -296,7 +538,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.resizingMask = .autoresizingMask
-        column.width = panelSize.width
+        column.width = listSize.width
         column.minWidth = 200
         table.addTableColumn(column)
         table.dataSource = self
@@ -311,6 +553,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
         scroll.hasHorizontalScroller = false
         scroll.borderType = .noBorder
         scroll.documentView = table
@@ -322,28 +565,37 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         empty.alignment = .center
         emptyLabel = empty
 
-        effectView.addSubview(search)
-        effectView.addSubview(clear)
-        effectView.addSubview(settingsButton)
-        effectView.addSubview(scroll)
-        effectView.addSubview(empty)
+        list.addSubview(search)
+        list.addSubview(clear)
+        list.addSubview(settingsButton)
+        list.addSubview(scroll)
+        list.addSubview(empty)
 
         NSLayoutConstraint.activate([
-            search.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 12),
-            search.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 12),
+            list.topAnchor.constraint(equalTo: effectView.topAnchor),
+            list.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+            list.widthAnchor.constraint(equalToConstant: listWidth),
+            sidebar.topAnchor.constraint(equalTo: effectView.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: list.trailingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+            sidebarWidthConstraint,
+            search.topAnchor.constraint(equalTo: list.topAnchor, constant: 12),
+            search.leadingAnchor.constraint(equalTo: list.leadingAnchor, constant: 12),
             search.trailingAnchor.constraint(equalTo: clear.leadingAnchor, constant: -6),
             clear.centerYAnchor.constraint(equalTo: search.centerYAnchor),
             clear.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -2),
             settingsButton.centerYAnchor.constraint(equalTo: search.centerYAnchor),
-            settingsButton.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -8),
+            settingsButton.trailingAnchor.constraint(equalTo: list.trailingAnchor, constant: -8),
             scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
-            scroll.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
-            empty.centerXAnchor.constraint(equalTo: effectView.centerXAnchor),
-            empty.centerYAnchor.constraint(equalTo: effectView.centerYAnchor, constant: 10),
-            empty.leadingAnchor.constraint(greaterThanOrEqualTo: effectView.leadingAnchor, constant: 16),
-            empty.trailingAnchor.constraint(lessThanOrEqualTo: effectView.trailingAnchor, constant: -16)
+            scroll.leadingAnchor.constraint(equalTo: list.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: list.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: list.bottomAnchor),
+            empty.centerXAnchor.constraint(equalTo: list.centerXAnchor),
+            empty.centerYAnchor.constraint(equalTo: list.centerYAnchor, constant: 10),
+            empty.leadingAnchor.constraint(greaterThanOrEqualTo: list.leadingAnchor, constant: 16),
+            empty.trailingAnchor.constraint(lessThanOrEqualTo: list.trailingAnchor, constant: -16)
         ])
 
         self.panel = panel
@@ -352,6 +604,8 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
     // MARK: - Data
 
     private func reloadFromStore() {
+        // 历史变化（新增/删除/清空）时丢弃已解码缩略图，避免已删除条目的图片继续留在内存里。
+        thumbnailCache.removeAllObjects()
         allItems = store.items
         applyFilter(preserveSelection: true)
     }
@@ -366,8 +620,16 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
             visibleItems = allItems
         } else {
             visibleItems = allItems.filter { item in
-                guard item.kind == .text, let text = item.text else { return false }
-                return text.localizedCaseInsensitiveContains(query)
+                switch item.kind {
+                case .text:
+                    return item.text?.localizedCaseInsensitiveContains(query) ?? false
+                case .file:
+                    return (item.file?.paths ?? []).contains {
+                        URL(fileURLWithPath: $0).lastPathComponent.localizedCaseInsensitiveContains(query)
+                    }
+                case .image:
+                    return false
+                }
             }
         }
 
@@ -384,6 +646,13 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
         updateEmptyLabel(query: query)
         updateClearButtonState()
+        if isDetailOpen {
+            if visibleItems.isEmpty {
+                closeDetail()
+            } else {
+                updateDetailForSelection()
+            }
+        }
     }
 
     // MARK: - Clear button
@@ -452,7 +721,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
             } else if query.isEmpty {
                 emptyLabel.stringValue = "还没有剪贴板历史"
             } else {
-                emptyLabel.stringValue = "没有匹配的文本"
+                emptyLabel.stringValue = "没有匹配的记录"
             }
         } else {
             emptyLabel.isHidden = true
@@ -472,6 +741,9 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         next = min(max(next, 0), visibleItems.count - 1)
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
+        if isDetailOpen {
+            updateDetailForSelection()
+        }
     }
 
     private func commitSelected() {
@@ -491,6 +763,10 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
 
     private func cancel() {
         guard !isClosing else { return }
+        if isDetailOpen {
+            closeDetail()
+            return
+        }
         close()
         onCancel?(self)
     }
@@ -508,6 +784,286 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         onSelect?(visibleItems[row])
     }
 
+    // MARK: - Detail sidebar
+
+    @discardableResult
+    private func openDetailForSelected() -> Bool {
+        guard !isClosing, settings.showTextPreview else { return false }
+        let row = tableView.selectedRow
+        guard row >= 0, row < visibleItems.count else { return false }
+        if !isDetailOpen {
+            isDetailOpen = true
+            ensureSidebarContent()
+            expandPanelForDetail()
+        }
+        updateDetailForSelection()
+        return true
+    }
+
+    private func openDetail(forItemID id: UUID) {
+        guard let index = visibleItems.firstIndex(where: { $0.id == id }) else { return }
+        tableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        tableView.scrollRowToVisible(index)
+        _ = openDetailForSelected()
+    }
+
+    @objc private func closeDetailClicked(_ sender: Any?) {
+        closeDetail()
+    }
+
+    private func closeDetail(restoreFocus: Bool = true) {
+        guard isDetailOpen else { return }
+        isDetailOpen = false
+        releaseSidebarContent()
+        shrinkPanelFromDetail()
+        if restoreFocus {
+            panel?.makeFirstResponder(searchField)
+        }
+    }
+
+    private var historyVisibleFrame: NSRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        return screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func expandPanelForDetail() {
+        guard let panel else { return }
+        let oldFrame = panel.frame
+        let newWidth = listWidth + sidebarWidth
+        let visible = historyVisibleFrame
+        let margin: CGFloat = 8
+        var newX = oldFrame.minX
+        detailShiftedLeft = false
+        if newX + newWidth > visible.maxX - margin {
+            let leftX = oldFrame.maxX - newWidth
+            if leftX >= visible.minX + margin {
+                newX = leftX
+                detailShiftedLeft = true
+            } else {
+                newX = visible.maxX - margin - newWidth
+            }
+        }
+        newX = max(visible.minX + margin, newX)
+        sidebarWidthConstraint.constant = sidebarWidth
+        sidebarPane.isHidden = false
+        panel.setFrame(
+            NSRect(x: newX.rounded(), y: oldFrame.minY, width: newWidth, height: oldFrame.height),
+            display: true
+        )
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func shrinkPanelFromDetail() {
+        guard let panel else { return }
+        let oldFrame = panel.frame
+        let newWidth = listWidth
+        let visible = historyVisibleFrame
+        let margin: CGFloat = 8
+        var newX = oldFrame.minX + (detailShiftedLeft ? sidebarWidth : 0)
+        newX = min(max(newX, visible.minX + margin), visible.maxX - newWidth - margin)
+        sidebarWidthConstraint.constant = 0
+        sidebarPane.isHidden = true
+        panel.setFrame(
+            NSRect(x: newX.rounded(), y: oldFrame.minY, width: newWidth, height: oldFrame.height),
+            display: true
+        )
+        panel.contentView?.layoutSubtreeIfNeeded()
+        detailShiftedLeft = false
+    }
+
+    private func ensureSidebarContent() {
+        guard detailTextView == nil, let sidebarPane else { return }
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = NSTextField(labelWithString: "详情")
+        title.translatesAutoresizingMaskIntoConstraints = false
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = .secondaryLabelColor
+
+        let close = NSButton(image: Self.closeImage ?? NSImage(), target: self, action: #selector(closeDetailClicked(_:)))
+        close.translatesAutoresizingMaskIntoConstraints = false
+        close.isBordered = false
+        close.imagePosition = .imageOnly
+        close.imageScaling = .scaleProportionallyDown
+        close.contentTintColor = .secondaryLabelColor
+        close.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        close.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        close.toolTip = "关闭详情（← / Esc）"
+        close.setAccessibilityLabel("关闭详情")
+
+        let scroll = NSScrollView(frame: .zero)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let contentWidth = sidebarWidth - Self.detailHorizontalInset * 2
+        let text = DetailTextView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: 300))
+        text.minSize = NSSize(width: 0, height: 0)
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.textContainer?.containerSize = NSSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude)
+        text.isEditable = false
+        text.isSelectable = true
+        text.isRichText = false
+        text.importsGraphics = false
+        text.drawsBackground = false
+        text.textColor = .labelColor
+        text.font = .systemFont(ofSize: 13)
+        text.textContainerInset = NSSize(width: 8, height: 8)
+        text.setAccessibilityLabel("条目详情")
+        text.onMoveSelection = { [weak self] delta in
+            self?.moveSelection(delta)
+        }
+        text.onCloseRequest = { [weak self] in
+            self?.closeDetail()
+        }
+        scroll.documentView = text
+
+        // 图片条目详情：只展示图片，按可用区域等比最大化并完整显示，不改变窗口大小。
+        let imageView = DetailImageView(frame: .zero)
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.imageAlignment = .alignCenter
+        imageView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        imageView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        imageView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        imageView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        imageView.isHidden = true
+        imageView.setAccessibilityLabel("图片预览")
+
+        sidebarPane.addSubview(divider)
+        sidebarPane.addSubview(title)
+        sidebarPane.addSubview(close)
+        sidebarPane.addSubview(imageView)
+        sidebarPane.addSubview(scroll)
+
+        NSLayoutConstraint.activate([
+            divider.leadingAnchor.constraint(equalTo: sidebarPane.leadingAnchor),
+            divider.topAnchor.constraint(equalTo: sidebarPane.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: sidebarPane.bottomAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            title.topAnchor.constraint(equalTo: sidebarPane.topAnchor, constant: 14),
+            title.leadingAnchor.constraint(equalTo: sidebarPane.leadingAnchor, constant: 16),
+            close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            close.trailingAnchor.constraint(equalTo: sidebarPane.trailingAnchor, constant: -10),
+            scroll.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
+            scroll.leadingAnchor.constraint(equalTo: sidebarPane.leadingAnchor, constant: Self.detailHorizontalInset),
+            scroll.trailingAnchor.constraint(equalTo: sidebarPane.trailingAnchor, constant: -Self.detailHorizontalInset),
+            scroll.bottomAnchor.constraint(equalTo: sidebarPane.bottomAnchor, constant: -10),
+            imageView.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
+            imageView.leadingAnchor.constraint(equalTo: sidebarPane.leadingAnchor, constant: Self.detailHorizontalInset),
+            imageView.trailingAnchor.constraint(equalTo: sidebarPane.trailingAnchor, constant: -Self.detailHorizontalInset),
+            imageView.bottomAnchor.constraint(equalTo: sidebarPane.bottomAnchor, constant: -10)
+        ])
+        detailScrollView = scroll
+        detailTextView = text
+        detailImageView = imageView
+    }
+
+    private func releaseSidebarContent() {
+        imagePreviewToken &+= 1
+        detailImageView?.image = nil
+        detailImageView = nil
+        detailScrollView = nil
+        detailTextView?.onMoveSelection = nil
+        detailTextView?.onCloseRequest = nil
+        detailTextView?.string = ""
+        detailTextView?.removeFromSuperview()
+        detailTextView = nil
+        sidebarPane?.subviews.forEach { $0.removeFromSuperview() }
+    }
+
+    private func updateDetailForSelection() {
+        guard isDetailOpen, let textView = detailTextView,
+              let scroll = detailScrollView, let imageView = detailImageView else { return }
+        imagePreviewToken &+= 1
+        let token = imagePreviewToken
+        // 切换条目前先释放上一张详情预览图，只保留当前打开的一张。
+        imageView.image = nil
+
+        let row = tableView.selectedRow
+        guard row >= 0, row < visibleItems.count else {
+            showTextDocument("", textView: textView, scroll: scroll, imageView: imageView)
+            return
+        }
+        let item = visibleItems[row]
+        switch item.kind {
+        case .text:
+            showTextDocument(item.text ?? "", textView: textView, scroll: scroll, imageView: imageView)
+        case .image:
+            if panel?.firstResponder === textView {
+                panel?.makeFirstResponder(searchField)
+            }
+            if settings.showImagePreview, let url = store.imageURL(for: item) {
+                scroll.isHidden = true
+                imageView.isHidden = false
+                sidebarPane?.layoutSubtreeIfNeeded()
+                loadDetailImage(url: url, itemID: item.id, token: token)
+            } else if settings.showImagePreview {
+                showTextDocument("图片文件不存在或无法读取。", textView: textView, scroll: scroll, imageView: imageView)
+            } else {
+                showTextDocument("图片预览已在设置中关闭。", textView: textView, scroll: scroll, imageView: imageView)
+            }
+        case .file:
+            showTextDocument((item.file?.paths ?? []).joined(separator: "\n"), textView: textView, scroll: scroll, imageView: imageView)
+        }
+    }
+
+    private func showTextDocument(_ string: String, textView: DetailTextView, scroll: NSScrollView, imageView: NSImageView) {
+        imageView.isHidden = true
+        imageView.image = nil
+        scroll.isHidden = false
+        let width = sidebarWidth - Self.detailHorizontalInset * 2
+        if scroll.documentView !== textView {
+            textView.frame = NSRect(x: 0, y: 0, width: width, height: max(textView.frame.height, 300))
+            scroll.documentView = textView
+        } else if abs(textView.frame.width - width) > 0.5 {
+            textView.frame.size.width = width
+        }
+        textView.string = string
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    /// 从原图文件按详情图片区域降采样加载预览（不保留原图）；结果回到主线程前校验 token 与当前条目。
+    private func loadDetailImage(url: URL, itemID: UUID, token: Int) {
+        let scale = panel?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let area = detailImageView?.bounds.size ?? .zero
+        let requested = Int(ceil(max(area.width, area.height) * scale))
+        let maxPixel = min(Self.detailImageMaxPreviewPixel, max(64, requested))
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let cgImage = ImageStore.loadThumbnail(url: url, maxPixel: maxPixel)
+            DispatchQueue.main.async {
+                guard let self, self.isDetailOpen, self.imagePreviewToken == token,
+                      let imageView = self.detailImageView, !imageView.isHidden else { return }
+                let row = self.tableView.selectedRow
+                guard row >= 0, row < self.visibleItems.count,
+                      self.visibleItems[row].id == itemID else { return }
+                if let cgImage {
+                    imageView.image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                } else {
+                    imageView.isHidden = true
+                    if let textView = self.detailTextView, let scroll = self.detailScrollView {
+                        self.showTextDocument("图片无法解码。", textView: textView, scroll: scroll, imageView: imageView)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Search field
 
     func controlTextDidChange(_ obj: Notification) {
@@ -522,6 +1078,15 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         case "moveDown:":
             moveSelection(1)
             return true
+        case "moveRight:", "moveRightAndModifySelection:":
+            if isDetailOpen { return true }
+            return openDetailForSelected()
+        case "moveLeft:", "moveLeftAndModifySelection:":
+            if isDetailOpen {
+                closeDetail()
+                return true
+            }
+            return false
         case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
             commitSelected()
             return true
@@ -562,10 +1127,18 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         return max(Self.minImageRowHeight, displayHeight + Self.imageRowVerticalPadding)
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        HistoryRowView()
+    }
+
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row >= 0, row < visibleItems.count else { return Self.textRowHeight }
         let item = visibleItems[row]
-        return item.kind == .image ? imageRowHeight(for: item) : Self.textRowHeight
+        switch item.kind {
+        case .text: return Self.textRowHeight
+        case .file: return Self.fileRowHeight
+        case .image: return imageRowHeight(for: item)
+        }
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -579,6 +1152,9 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
                 return newCell
             }()
             cell.textField?.stringValue = previewText(item.text ?? "")
+            let itemID = item.id
+            cell.setShowsDetail(settings.showTextPreview)
+            cell.onDetail = { [weak self] in self?.openDetail(forItemID: itemID) }
             return cell
         case .image:
             let cell = (tableView.makeView(withIdentifier: Self.imageCellID, owner: nil) as? ImageHistoryCell) ?? {
@@ -587,7 +1163,23 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
                 return newCell
             }()
             cell.titleField.stringValue = imageTitle(item.image)
+            let itemID = item.id
+            cell.setShowsDetail(settings.showTextPreview)
+            cell.onDetail = { [weak self] in self?.openDetail(forItemID: itemID) }
             configureThumbnail(cell, item: item)
+            return cell
+        case .file:
+            let cell = (tableView.makeView(withIdentifier: Self.fileCellID, owner: nil) as? FileHistoryCell) ?? {
+                let newCell = FileHistoryCell(frame: .zero)
+                newCell.identifier = Self.fileCellID
+                return newCell
+            }()
+            cell.iconView.image = fileIcon(for: item)
+            cell.titleField.stringValue = fileTitle(item)
+            cell.titleField.toolTip = (item.file?.paths ?? []).joined(separator: "\n")
+            let itemID = item.id
+            cell.setShowsDetail(settings.showTextPreview)
+            cell.onDetail = { [weak self] in self?.openDetail(forItemID: itemID) }
             return cell
         }
     }
@@ -601,6 +1193,25 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
     private func imageTitle(_ image: ImageMeta?) -> String {
         guard let image else { return "图片" }
         return "图片 \(image.pixelWidth)×\(image.pixelHeight) · \(formatByteCount(image.byteSize))"
+    }
+
+    private func fileTitle(_ item: HistoryItem) -> String {
+        let names = (item.file?.paths ?? []).map { URL(fileURLWithPath: $0).lastPathComponent }
+        guard let first = names.first else { return "文件" }
+        if names.count == 1 { return first }
+        let preview = names.prefix(2).joined(separator: "、")
+        return names.count > 2 ? "\(names.count) 个文件 · \(preview) 等" : "\(names.count) 个文件 · \(preview)"
+    }
+
+    /// 只取系统文件类型图标，不生成 QuickLook 缩略图，避免解码文件内容。
+    private func fileIcon(for item: HistoryItem) -> NSImage {
+        guard let path = item.file?.paths.first else { return NSWorkspace.shared.icon(for: .data) }
+        if FileManager.default.fileExists(atPath: path) {
+            return NSWorkspace.shared.icon(forFile: path)
+        }
+        let ext = URL(fileURLWithPath: path).pathExtension
+        let type = UTType(filenameExtension: ext) ?? .data
+        return NSWorkspace.shared.icon(for: type)
     }
 
     private func configureThumbnail(_ cell: ImageHistoryCell, item: HistoryItem) {
@@ -630,6 +1241,13 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
             cell.thumbView.image = placeholderImage
             cell.thumbView.contentTintColor = .secondaryLabelColor
         }
+    }
+
+    // MARK: - NSTableViewDelegate
+
+    /// 行视图离开表格（滚动出屏或清空/重载）后不再持有缩略图，需要时从缓存或磁盘重新取。
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        (rowView.view(atColumn: 0) as? ImageHistoryCell)?.thumbView.image = nil
     }
 
     // MARK: - NSWindowDelegate

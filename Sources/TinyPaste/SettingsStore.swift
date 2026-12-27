@@ -92,6 +92,10 @@ struct SettingsSnapshot: Equatable {
     var thumbnailSize: Int
     var showThumbnails: Bool
     var showMenuBarIcon: Bool
+    var showTextPreview: Bool
+    var showImagePreview: Bool
+    var captureImages: Bool
+    var captureFiles: Bool
     var historyCombo: KeyCombo?
 }
 
@@ -109,6 +113,10 @@ final class SettingsStore {
     static let defaultThumbnailSize = 64
     static let defaultShowThumbnails = true
     static let defaultShowMenuBarIcon = false
+    static let defaultShowTextPreview = true
+    static let defaultShowImagePreview = true
+    static let defaultCaptureImages = true
+    static let defaultCaptureFiles = true
 
     private enum Key {
         static let maxItems = "maxItems"
@@ -118,6 +126,10 @@ final class SettingsStore {
         static let thumbnailSize = "thumbnailSize"
         static let showThumbnails = "showThumbnails"
         static let showMenuBarIcon = "showMenuBarIcon"
+        static let showTextPreview = "showTextPreview"
+        static let showImagePreview = "showImagePreview"
+        static let captureImages = "captureImages"
+        static let captureFiles = "captureFiles"
         static let historyKeyCode = "historyKeyCode"
         static let historyModifiers = "historyModifiers"
         static let accessibilityHintShown = "accessibilityHintShown"
@@ -203,6 +215,58 @@ final class SettingsStore {
         }
     }
 
+    /// 是否允许通过 → 键或行内按钮打开详情侧栏；关闭后不创建侧栏内容。
+    var showTextPreview: Bool {
+        get {
+            guard defaults.object(forKey: Key.showTextPreview) != nil else { return Self.defaultShowTextPreview }
+            return defaults.bool(forKey: Key.showTextPreview)
+        }
+        set {
+            guard newValue != showTextPreview else { return }
+            defaults.set(newValue, forKey: Key.showTextPreview)
+            notifyChange()
+        }
+    }
+
+    /// 是否在详情侧栏中显示图片预览；关闭后只显示图片尺寸与大小，不解码原图。
+    var showImagePreview: Bool {
+        get {
+            guard defaults.object(forKey: Key.showImagePreview) != nil else { return Self.defaultShowImagePreview }
+            return defaults.bool(forKey: Key.showImagePreview)
+        }
+        set {
+            guard newValue != showImagePreview else { return }
+            defaults.set(newValue, forKey: Key.showImagePreview)
+            notifyChange()
+        }
+    }
+
+    /// 是否记录复制的图片（截图、浏览器或应用内复制的图片）；关闭后忽略图片复制。
+    var captureImages: Bool {
+        get {
+            guard defaults.object(forKey: Key.captureImages) != nil else { return Self.defaultCaptureImages }
+            return defaults.bool(forKey: Key.captureImages)
+        }
+        set {
+            guard newValue != captureImages else { return }
+            defaults.set(newValue, forKey: Key.captureImages)
+            notifyChange()
+        }
+    }
+
+    /// 是否记录访达等复制的文件（只记录路径引用，不复制文件内容）。
+    var captureFiles: Bool {
+        get {
+            guard defaults.object(forKey: Key.captureFiles) != nil else { return Self.defaultCaptureFiles }
+            return defaults.bool(forKey: Key.captureFiles)
+        }
+        set {
+            guard newValue != captureFiles else { return }
+            defaults.set(newValue, forKey: Key.captureFiles)
+            notifyChange()
+        }
+    }
+
     var maxTextBytes: Int { maxTextKB * 1024 }
     var maxImageBytes: Int { maxImageMB * 1024 * 1024 }
     var imageBudgetBytes: Int { imageBudgetMB * 1024 * 1024 }
@@ -234,6 +298,10 @@ final class SettingsStore {
             thumbnailSize: thumbnailSize,
             showThumbnails: showThumbnails,
             showMenuBarIcon: showMenuBarIcon,
+            showTextPreview: showTextPreview,
+            showImagePreview: showImagePreview,
+            captureImages: captureImages,
+            captureFiles: captureFiles,
             historyCombo: historyCombo
         )
     }
@@ -248,6 +316,10 @@ final class SettingsStore {
             thumbnailSize: clamped(snapshot.thumbnailSize, Self.thumbnailSizeRange),
             showThumbnails: snapshot.showThumbnails,
             showMenuBarIcon: snapshot.showMenuBarIcon,
+            showTextPreview: snapshot.showTextPreview,
+            showImagePreview: snapshot.showImagePreview,
+            captureImages: snapshot.captureImages,
+            captureFiles: snapshot.captureFiles,
             historyCombo: snapshot.historyCombo
         )
         guard value != self.snapshot else { return }
@@ -258,6 +330,10 @@ final class SettingsStore {
         defaults.set(value.thumbnailSize, forKey: Key.thumbnailSize)
         defaults.set(value.showThumbnails, forKey: Key.showThumbnails)
         defaults.set(value.showMenuBarIcon, forKey: Key.showMenuBarIcon)
+        defaults.set(value.showTextPreview, forKey: Key.showTextPreview)
+        defaults.set(value.showImagePreview, forKey: Key.showImagePreview)
+        defaults.set(value.captureImages, forKey: Key.captureImages)
+        defaults.set(value.captureFiles, forKey: Key.captureFiles)
         setCombo(value.historyCombo, codeKey: Key.historyKeyCode, modifiersKey: Key.historyModifiers)
         notifyChange()
     }
