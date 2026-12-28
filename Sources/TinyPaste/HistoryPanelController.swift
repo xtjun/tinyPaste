@@ -19,6 +19,7 @@ private func makeDetailDisclosureButton() -> NSButton {
 
 final class HistoryPanel: NSPanel {
     var onCommandComma: (() -> Void)?
+    var onCommandQ: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -28,9 +29,15 @@ final class HistoryPanel: NSPanel {
             return super.performKeyEquivalent(with: event)
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "," {
-            onCommandComma?()
-            return true
+        if modifiers == .command, let characters = event.charactersIgnoringModifiers?.lowercased() {
+            if characters == "," {
+                onCommandComma?()
+                return true
+            }
+            if characters == "q" {
+                onCommandQ?()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -375,6 +382,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
     var onDelete: ((HistoryItem) -> Void)?
     var onClearAll: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onQuit: (() -> Void)?
     var onCancel: ((HistoryPanelController) -> Void)?
     var onFocusLost: ((HistoryPanelController) -> Void)?
 
@@ -464,6 +472,7 @@ final class HistoryPanelController: NSObject, NSWindowDelegate, NSTableViewDataS
         panel.animationBehavior = .utilityWindow
         panel.delegate = self
         panel.onCommandComma = { [weak self] in self?.onOpenSettings?() }
+        panel.onCommandQ = { [weak self] in self?.onQuit?() }
 
         let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: listSize))
         effectView.material = .popover

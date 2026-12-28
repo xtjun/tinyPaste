@@ -202,6 +202,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showSettings()
             }
         }
+        controller.onQuit = {
+            NSApp.terminate(nil)
+        }
         controller.onCancel = { [weak self] sender in
             self?.dismissPanel(sender: sender, restoreFocus: true)
         }
