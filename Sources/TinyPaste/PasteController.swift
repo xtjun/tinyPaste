@@ -7,11 +7,16 @@ enum PasteController {
     /// 保持延迟数据提供器存活。它只持有文件路径，不持有图片数据。
     private static var activeProviders: [ImagePasteboardProvider] = []
 
+    /// 粘贴用文本：去掉开头和末尾的换行，保留内容内部的换行与空格/缩进。
+    static func textForPaste(_ text: String) -> String {
+        text.trimmingCharacters(in: .newlines)
+    }
+
     static func writeText(_ text: String) {
         activeProviders.removeAll()
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        pasteboard.setString(textForPaste(text), forType: .string)
     }
 
     @discardableResult
@@ -170,14 +175,33 @@ enum PasteController {
         _ = app.activate(from: NSRunningApplication.current, options: options)
     }
 
-    /// 先激活目标 App，等它真正成为前台且窗口就绪后再发送 ⌘V。
+    /// 先等触发选择的回车键松开，再激活目标 App，等它真正成为前台且窗口就绪后发送 ⌘V。
     static func paste(into app: NSRunningApplication?) {
         guard let app, !app.isTerminated,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               isAccessibilityTrusted else { return }
+        let keyReleaseDeadline = Date().addingTimeInterval(1.0)
+        activateAfterTriggerKeyRelease(app, deadline: keyReleaseDeadline)
+    }
+
+    /// 用回车键选择历史条目时，面板会在按键尚未松开前关闭。如果立刻激活目标 App，
+    /// 回车 keyUp 会落到目标 App，终端可能把它当成一次回车，导致已输入的命令被提前执行
+    /// 或粘贴完成后又被自动执行。这里等回车键完全松开后再激活目标 App。
+    private static func activateAfterTriggerKeyRelease(_ app: NSRunningApplication, deadline: Date) {
+        guard !app.isTerminated, isAccessibilityTrusted else { return }
+        let returnKey = CGKeyCode(kVK_Return)
+        let keypadEnterKey = CGKeyCode(kVK_ANSI_KeypadEnter)
+        let triggerKeyDown = CGEventSource.keyState(.combinedSessionState, key: returnKey)
+            || CGEventSource.keyState(.combinedSessionState, key: keypadEnterKey)
+        if triggerKeyDown, Date() < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                activateAfterTriggerKeyRelease(app, deadline: deadline)
+            }
+            return
+        }
         activate(app)
-        let deadline = Date().addingTimeInterval(1.0)
-        postCommandVWhenFrontmost(app, deadline: deadline)
+        let frontmostDeadline = Date().addingTimeInterval(1.0)
+        postCommandVWhenFrontmost(app, deadline: frontmostDeadline)
     }
 
     /// 通过辅助功能触发访达的“粘贴项目”（⌘V）。

@@ -567,6 +567,15 @@ struct HistoryStoreTests {
         #expect(filenames?.map { URL(fileURLWithPath: $0).standardizedFileURL.path } == [fileURL.standardizedFileURL.path])
     }
 
+    @Test func textForPasteTrimsLeadingAndTrailingNewlinesOnly() {
+        #expect(PasteController.textForPaste("\nhello\n") == "hello")
+        #expect(PasteController.textForPaste("\r\nline1\nline2\r\n") == "line1\nline2")
+        #expect(PasteController.textForPaste("\n\n  indented\n\n") == "  indented")
+        #expect(PasteController.textForPaste("keep\n\ninner\nblank") == "keep\n\ninner\nblank")
+        #expect(PasteController.textForPaste("trailing spaces  \n") == "trailing spaces  ")
+        #expect(PasteController.textForPaste("no newlines") == "no newlines")
+    }
+
     @Test func fileAccessCheckIgnoresMissingAndAcceptsReadableFiles() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tinypaste-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
